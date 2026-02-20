@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Bulk Attack - Keyboard Support</title>
+    <style>
+        body { margin: 0; background: #050505; font-family: 'Courier New', monospace; display: flex; justify-content: center; align-items: center; height: 100vh; color: white; overflow: hidden; }
+        #game-container { position: relative; width: 800px; height: 600px; border: 2px solid #444; overflow: hidden; }
+        canvas { display: block; background: radial-gradient(circle, #1a1a1a 0%, #000 100%); cursor: none; }
+
+        /* --- СІРЕ МЕНЮ --- */
+        #menu { 
+            position: absolute; top: 0; left: 0; width: 800px; height: 600px; 
+            display: flex; flex-direction: column; justify-content: center; align-items: center; 
+            background: rgba(0, 0, 0, 0.9); z-index: 10; 
+        }
+
+        h1 { 
+            font-size: 70px; margin-bottom: 30px; letter-spacing: 8px; text-align: center;
+            color: #eee; text-shadow: 0 0 15px #888;
+            animation: silverGlow 3s infinite alternate;
+        }
+
+        @keyframes silverGlow {
+            from { text-shadow: 0 0 10px #555; transform: scale(1); color: #ccc; }
+            to { text-shadow: 0 0 25px #fff; transform: scale(1.02); color: #fff; }
+        }
+
+        /* --- СІРА КНОПКА --- */
+        .start-btn { 
+            padding: 20px 60px; font-size: 28px; background: transparent; color: #ccc; 
+            border: 3px solid #666; cursor: pointer; text-transform: uppercase; font-weight: bold; 
+            transition: 0.4s; animation: pulseGray 2s infinite;
+        }
+
+        .start-btn:hover {
+            background: #eee; color: #000; box-shadow: 0 0 40px #fff; border-color: #fff; transform: scale(1.05);
+        }
+
+        @keyframes pulseGray {
+            0% { box-shadow: 0 0 0 0 rgba(200, 200, 200, 0.4); border-color: #666; }
+            50% { border-color: #eee; }
+            100% { box-shadow: 0 0 0 20px rgba(200, 200, 200, 0); border-color: #666; }
+        }
+
+        .game-over-title { color: #aaa !important; animation: glitch 0.2s infinite; text-shadow: 2px 0 #fff, -2px 0 #444; }
+
+        @keyframes glitch {
+            0% { transform: translate(0); }
+            20% { transform: translate(-2px, 2px); }
+            40% { transform: translate(-2px, -2px); }
+            100% { transform: translate(0); }
+        }
+
+        #score-display { position: absolute; top: 20px; left: 20px; font-size: 24px; z-index: 5; color: #888; }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <div id="score-display">SCORE: 0</div>
+        <div id="menu">
+            <h1 id="title">BULK ATTACK</h1>
+            <button class="start-btn" onclick="startGame()">Start Game</button>
+            <p style="margin-top: 15px; color: #666; font-size: 14px;">[ Press ENTER or SPACE ]</p>
+        </div>
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+    </div>
+
+<script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const menu = document.getElementById("menu");
+    const scoreText = document.getElementById("score-display");
+    const titleText = document.getElementById("title");
+    const startBtn = document.querySelector(".start-btn");
+
+    let score = 0;
+    let cubes = [];
+    let bullets = [];
+    let isPlaying = false;
+
+    // Ресурси
+    const blasterImg = new Image(); blasterImg.src = 'blaster.png'; 
+    const bulletImg = new Image(); bulletImg.src = 'bullet.png'; 
+    const cubeImg = new Image(); cubeImg.src = 'enemy.png'; 
+
+    // Звук
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    let shotBuffer = null;
+    fetch('shot.mp3').then(r => r.arrayBuffer()).then(d => audioCtx.decodeAudioData(d)).then(b => { shotBuffer = b; });
+
+    function playQuickShot() {
+        if (!shotBuffer) return;
+        const source = audioCtx.createBufferSource();
+        const gainNode = audioCtx.createGain();
+        source.buffer = shotBuffer;
+        source.connect(gainNode); gainNode.connect(audioCtx.destination);
+        const now = audioCtx.currentTime;
+        source.start(now);
+        gainNode.gain.setValueAtTime(1, now + 0.1); 
+        gainNode.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+        source.stop(now + 0.16);
+    }
+
+    const blaster = { width: 80, height: 80, x: 360, y: 500 };
+
+    class Enemy {
+        constructor() {
+            this.size = 50; 
+            this.x = Math.random() * (canvas.width - this.size);
+            this.y = -this.size;
+            this.speed = 1.5 + Math.random() * 2.5;
+        }
+        update() { this.y += this.speed; }
+        draw() {
+            if (cubeImg.complete && cubeImg.naturalWidth !== 0) {
+                ctx.drawImage(cubeImg, this.x, this.y, this.size, this.size);
+            } else {
+                ctx.fillStyle = "#555"; ctx.fillRect(this.x, this.y, this.size, this.size);
+            }
+        }
+    }
+
+    class Bullet {
+        constructor(x, y) {
+            this.width = 20; this.height = 40;
+            this.x = x - this.width / 2; this.y = y;
+            this.speed = 12;
+        }
+        update() { this.y -= this.speed; }
+        draw() {
+            if (bulletImg.complete && bulletImg.naturalWidth !== 0) {
+                ctx.drawImage(bulletImg, this.x, this.y, this.width, this.height);
+            } else {
+                ctx.fillStyle = "#fff"; ctx.fillRect(this.x, this.y, 5, 15);
+            }
+        }
+    }
+
+    // --- КЕРУВАННЯ КЛАВІАТУРОЮ ---
+    window.addEventListener("keydown", (e) => {
+        // Якщо гра НЕ йде, і натиснуто Enter або Space
+        if (!isPlaying && (e.code === "Enter" || e.code === "Space")) {
+            e.preventDefault(); // Забороняємо прокрутку сторінки
+            startGame();
+        }
+    });
+
+    canvas.addEventListener("mousemove", (e) => {
+        const rect = canvas.getBoundingClientRect();
+        blaster.x = e.clientX - rect.left - blaster.width / 2;
+        if (blaster.x < 0) blaster.x = 0;
+        if (blaster.x > canvas.width - blaster.width) blaster.x = canvas.width - blaster.width;
+    });
+
+    canvas.addEventListener("mousedown", () => {
+        if (isPlaying) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            bullets.push(new Bullet(blaster.x + blaster.width / 2, blaster.y));
+            playQuickShot();
+        }
+    });
+
+    function startGame() {
+        isPlaying = true;
+        score = 0;
+        cubes = [];
+        bullets = [];
+        scoreText.innerText = "SCORE: 0";
+        menu.style.display = "none";
+        titleText.classList.remove("game-over-title");
+        gameLoop();
+    }
+
+    function gameLoop() {
+        if (!isPlaying) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        if (blasterImg.complete && blasterImg.naturalWidth !== 0) {
+            ctx.drawImage(blasterImg, blaster.x, blaster.y, blaster.width, blaster.height);
+        } else {
+            ctx.fillStyle = "#888"; ctx.fillRect(blaster.x, blaster.y + 30, blaster.width, 20);
+        }
+
+        if (Math.random() < 0.025) cubes.push(new Enemy());
+
+        for (let i = bullets.length - 1; i >= 0; i--) {
+            bullets[i].update(); bullets[i].draw();
+            if (bullets[i].y < -50) bullets.splice(i, 1);
+        }
+
+        for (let i = cubes.length - 1; i >= 0; i--) {
+            cubes[i].update(); cubes[i].draw();
+            for (let j = bullets.length - 1; j >= 0; j--) {
+                if (bullets[j] && cubes[i] &&
+                    bullets[j].x < cubes[i].x + cubes[i].size &&
+                    bullets[j].x + bullets[j].width > cubes[i].x &&
+                    bullets[j].y < cubes[i].y + cubes[i].size &&
+                    bullets[j].y + bullets[j].height > cubes[i].y) {
+                    cubes.splice(i, 1); bullets.splice(j, 1);
+                    score++; scoreText.innerText = "SCORE: " + score;
+                    break;
+                }
+            }
+            if (cubes[i] && cubes[i].y > canvas.height) gameOver();
+        }
+        requestAnimationFrame(gameLoop);
+    }
+
+    function gameOver() {
+        isPlaying = false;
+        menu.style.display = "flex";
+        titleText.innerText = "GAME OVER";
+        titleText.classList.add("game-over-title"); 
+        startBtn.innerText = "TRY AGAIN";
+    }
+</script>
+</body>
+</html>
+
+
